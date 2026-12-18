@@ -88,6 +88,7 @@ def main():
             script = Path(__file__).resolve().with_name("snapshotd.py")
             return subprocess.run([sys.executable, str(script), "--once"]).returncode
         elif args == ["log"]:
+            need_root()
             return subprocess.run(["journalctl", "-t", "snapshotd", "--since", "1 hour ago"]).returncode
         elif len(args) == 3 and args[0] == "set" and args[1] in KEYS:
             need_root()
