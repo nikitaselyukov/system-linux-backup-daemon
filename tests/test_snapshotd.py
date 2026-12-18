@@ -56,6 +56,26 @@ def test_broken_symlink_and_fifo_do_not_stop_backup(config):
     assert not (backup / "pipe").exists()
 
 
+def test_only_changed_files_are_copied(config):
+    first = snapshotd.make_backup(config)
+    old = first.rename(config["target"] / "2026-01-01_00-00-00")
+    (config["source"] / "a.txt").write_text("changed")
+    new = snapshotd.make_backup(config)
+    assert (new / "sub" / "b.txt").samefile(old / "sub" / "b.txt")
+    assert (new / "a.txt").read_text() == "changed"
+    assert (old / "a.txt").read_text() == "a"
+    snapshotd.shutil.rmtree(old)
+    assert (new / "sub" / "b.txt").read_text() == "b"
+
+
+def test_does_not_link_to_source_through_symlink(config):
+    old = config["target"] / "2026-01-01_00-00-00"
+    old.mkdir(parents=True)
+    (old / "sub").symlink_to(config["source"] / "sub")
+    new = snapshotd.make_backup(config)
+    assert not (new / "sub" / "b.txt").samefile(config["source"] / "sub" / "b.txt")
+
+
 def test_failed_backup_leaves_nothing(config, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("диск заполнен")

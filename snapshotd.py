@@ -95,6 +95,37 @@ def skip_special(folder, names):
     return skipped
 
 
+def is_unchanged(path, old):
+    """Файл тот же, если совпали размер, время изменения и права."""
+    if os.path.realpath(old) != old or not os.path.isfile(old):
+        return False
+    new_stat, old_stat = os.stat(path), os.stat(old)
+    return ((new_stat.st_size, new_stat.st_mtime_ns, new_stat.st_mode)
+            == (old_stat.st_size, old_stat.st_mtime_ns, old_stat.st_mode))
+
+
+def copy_files(source, temp, previous):
+    """Изменённые файлы копирует, на остальные ставит жёсткие ссылки из прошлой копии."""
+    count = {"copied": 0, "linked": 0}
+
+    def copy_one(path, destination):
+        if previous:
+            old = os.path.join(previous, os.path.relpath(path, source))
+            if is_unchanged(path, old):
+                try:
+                    os.link(old, destination)
+                    count["linked"] += 1
+                    return
+                except OSError:
+                    pass    # файловая система без жёстких ссылок, копируем как обычно
+        shutil.copy2(path, destination)
+        count["copied"] += 1
+
+    shutil.copytree(source, temp, symlinks=True, ignore=skip_special,
+                    copy_function=copy_one, dirs_exist_ok=True)
+    return count
+
+
 def make_backup(config):
     source, target = config["source"], config["target"]
     if not source.is_dir():
@@ -106,16 +137,19 @@ def make_backup(config):
     temp = target / f".{stamp}.tmp"
     if final.exists():
         raise ValueError(f"копия {final} уже существует")
+    backups = list_backups(target)
+    previous = os.path.realpath(backups[-1][1]) if backups else None
     temp.mkdir(mode=0o700)
     try:
-        shutil.copytree(source, temp, symlinks=True, ignore=skip_special, dirs_exist_ok=True)
+        count = copy_files(source, temp, previous)
         temp.chmod(0o700)
         # Имя без .tmp копия получает, только когда скопировано всё
         temp.rename(final)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
-    log.info("копия создана: %s -> %s", source, final)
+    log.info("копия создана: %s -> %s, скопировано файлов: %d, без изменений: %d",
+             source, final, count["copied"], count["linked"])
 
     if config["keep"]:
         for _, old in list_backups(target)[:-config["keep"]]:
