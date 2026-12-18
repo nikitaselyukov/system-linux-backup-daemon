@@ -1,44 +1,41 @@
 #!/bin/bash
-
 set -euo pipefail
+cd "$(dirname "$0")"
 
-CONF_DIR="etc/snapshotd"
-UNIT_DIR="etc/systemd/system"
-BIN_DIR="usr/local/bin"
-PROJECT_ROOT="$(cd -- "$(dirname -- "$0")" && pwd)"
-WORKER_SRC="$PROJECT_ROOT/code/snapshot_worker.cpp"
-WORKER_OUT="$PROJECT_ROOT/rootfs/$BIN_DIR/snapshot_worker"
-SERVICE_TEMPLATE="$PROJECT_ROOT/rootfs/$UNIT_DIR/snapshotd.service"
-INSTALL_USER="${SUDO_USER:-$USER}"
-INSTALL_GROUP="$(id -gn "$INSTALL_USER")"
-
-rm -rf "/$UNIT_DIR/snapshotd.service" "/$UNIT_DIR/snapshotd.timer" "/$UNIT_DIR/snapshotd.timer.d"
-rm -f "/$BIN_DIR/snapshotctl" "/$BIN_DIR/snapshot_worker"
-mkdir -p "/$CONF_DIR" "/$UNIT_DIR" "/$BIN_DIR"
-
-rm -f "$WORKER_OUT"
-g++ -O2 -std=c++17 "$WORKER_SRC" -o "$WORKER_OUT"
-chmod 755 "$WORKER_OUT"
-
-if [[ ! -f "/$CONF_DIR/snapshotd.conf" ]]; then
-    cp "$PROJECT_ROOT/rootfs/$CONF_DIR/snapshotd.conf" "/$CONF_DIR/"
-    sed -i "s|/home/your_user|/home/$INSTALL_USER|g" "/$CONF_DIR/snapshotd.conf"
+if [[ $EUID -ne 0 ]]; then
+    echo "Нужны права root: sudo ./install.sh" >&2
+    exit 1
 fi
 
-cp "$PROJECT_ROOT/rootfs/$UNIT_DIR/snapshotd.timer" "/$UNIT_DIR/"
-cp "$SERVICE_TEMPLATE" "/$UNIT_DIR/snapshotd.service"
-cp "$PROJECT_ROOT/rootfs/$BIN_DIR/snapshotctl" "/$BIN_DIR/"
-cp "$WORKER_OUT" "/$BIN_DIR/"
+RUN_USER="${SUDO_USER:-root}"
+RUN_GROUP="$(id -gn "$RUN_USER")"
+RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+LIB=/usr/local/lib/snapshotd
+CONF=/etc/snapshotd/snapshotd.conf
+UNITS=/etc/systemd/system
 
-sed -i "s/__SERVICE_USER__/$INSTALL_USER/g" "/$UNIT_DIR/snapshotd.service"
-sed -i "s/__SERVICE_GROUP__/$INSTALL_GROUP/g" "/$UNIT_DIR/snapshotd.service"
+# Старая версия на C++ с таймером
+systemctl disable --now snapshotd.timer 2>/dev/null || true
+rm -rf "$UNITS/snapshotd.timer" "$UNITS/snapshotd.timer.d"
+rm -f /usr/local/bin/snapshot_worker /usr/local/bin/snapshotctl
 
-chmod 640 "/$CONF_DIR/snapshotd.conf"
-chmod 755 "/$BIN_DIR/snapshotctl" "/$BIN_DIR/snapshot_worker"
+install -d "$LIB" /etc/snapshotd
+install -m 755 snapshotd.py snapshotctl.py "$LIB/"
+ln -s "$LIB/snapshotctl.py" /usr/local/bin/snapshotctl
 
+# Существующие настройки не затираем
+if [[ ! -f "$CONF" ]]; then
+    sed "s|__HOME__|$RUN_HOME|" snapshotd.conf > "$CONF"
+fi
+chown "root:$RUN_GROUP" "$CONF"
+chmod 640 "$CONF"
+
+sed "s|__USER__|$RUN_USER|" snapshotd.service > "$UNITS/snapshotd.service"
+chmod 644 "$UNITS/snapshotd.service"
 systemctl daemon-reload
-systemctl enable --now snapshotd.timer
-systemctl status snapshotd.timer --no-pager || true
+systemctl try-restart snapshotd.service
 
-echo "SnapshotD installed for user: $INSTALL_USER"
-echo "Edit /$CONF_DIR/snapshotd.conf or use snapshotctl set <key> <value>."
+echo "Установлено. Дальше:"
+echo "  snapshotctl set source /что/копировать"
+echo "  snapshotctl set target /куда/копировать"
+echo "  snapshotctl enable"
